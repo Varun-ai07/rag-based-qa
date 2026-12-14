@@ -1,0 +1,10 @@
+{"question": "Which embedding model did the notebooks use?", "relevant_sources": ["notebooks/rag_single_document.ipynb"], "must_contain": "nomic-embed-text"}
+{"question": "What chunk size and overlap did the single-document notebook use?", "relevant_sources": ["notebooks/rag_single_document.ipynb"], "must_contain": "chunk_size=800"}
+{"question": "Which vector store does the multi-document notebook persist to?", "relevant_sources": ["notebooks/rag_multiple_documents.ipynb"], "must_contain": "persist_directory"}
+{"question": "Which language model did the notebooks call?", "relevant_sources": ["notebooks/rag_multiple_documents.ipynb"], "must_contain": "llama3.2"}
+{"question": "How much money did Pando raise?", "relevant_sources": ["notebooks/rag_multiple_documents.ipynb"], "must_contain": "Pando"}
+{"question": "What are the stated limitations of the project?", "relevant_sources": ["README.md"], "must_contain": "Answer quality is not measured"}
+{"question": "How is retrieval quality evaluated?", "relevant_sources": ["README.md"], "must_contain": "hit@k"}
+{"question": "How does the store detect an index from another format version?", "relevant_sources": ["README.md"], "must_contain": "format version"}
+{"question": "Which setting controls how many chunks are retrieved?", "relevant_sources": ["README.md"], "must_contain": "RAGQA_TOP_K"}
+{"question": "What happens to a code block that is too large for one chunk?", "relevant_sources": ["README.md"], "must_contain": "re-fenced"}

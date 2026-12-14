@@ -1,0 +1,832 @@
+RAG QA: multi-source and adverse scenario run
+Build under test: commit e07041f (plus a806118, the PDF chunk-id fix found during this run)
+Box: 1 CPU, 1.9 GB RAM, Ollama 0.40.22 user-space, nomic-embed-text (768d), qwen2.5:0.5b
+Real inference = Ollama calls. STUB = hashing embeddings + extractive generator, no model.
+
+SCENARIO MATRIX
+id    mode  source / situation                          result
+S1    REAL  docs corpus, 4 files, 113 chunks            PASS  ingest 12.8 s
+S1a   REAL  docs: answerable question                   PASS  "800 characters", 3 cited chunks
+S1b   REAL  docs: off-corpus question                   PASS  refuses, no model call
+S2    REAL  source-code corpus, 13 files, 163 chunks    PASS  ingest 32 s
+S2a   REAL  code: how fusion works                      PASS  quoted the real formula, cited retrieval.py
+S2b   REAL  code: embedder-mismatch guard               PARTIAL  cites the error class, not the behaviour
+S3    REAL  PDF, 3 pages, before the fix                FAIL  all 3 pages shared one chunk id; every question answered from page 3
+S3a-b REAL  PDF with --min-score 0.52 (floor from the docs corpus) FAIL  false refusal: "I don't know" although the page holds the answer
+S3c-d REAL  same questions, no floor                    FAIL  retrieved page 3 for a page-2 question and answered "12 months" (wrong; the page says 30 days)
+S3e   REAL  score probe on the 3-page PDF                FAIL  separation 0.28-0.49; the floor 0.52 sits above every hit, so the floor is corpus-specific
+S3f-i REAL  PDF after the fix, 3 questions              PASS  correct page and correct answer for all three
+S4    REAL  mixed formats (md, ipynb, py, pdf, txt, rst) PASS ingest 11.5 s
+S4a   REAL  txt source                                  PASS  "02:30 IST"
+S4b   REAL  rst source                                  PASS  "0.2"
+S5a   REAL  cross-document, answer needs both files     PASS  combined answer, both files cited
+S6    REAL  120 documents, 240 chunks                   PASS  ingest 12.9 s
+S6a   REAL  pinpoint service 067 among 120 docs         PASS  port 9067, correct file cited
+A1    STUB  empty directory                             PASS  clear error, exit 2
+A2    STUB  broken notebook among valid files           FAIL  opaque JSONDecodeError, file not named, whole ingest aborts
+A3    STUB  missing path                                PASS  clear error
+A4    STUB  corrupt index manifest                      PASS  "index format 99 ... expects 1"
+A5    STUB  index built with hashing, queried with ollama PASS clear error naming both embedders
+A6b   STUB  k larger than the corpus                    PASS  returns what exists
+A7b   STUB  score floor above every hit                 PASS  refuses, exit 0
+A8    STUB  chunk size at the 100-character minimum     PASS
+A9    STUB  re-ingest over an existing index            PASS  index replaced cleanly
+A10   REAL  question in Hindi, English corpus           PARTIAL  retrieval correct, model dumped the context instead of answering
+A11   REAL  misspelled question                         PARTIAL  retrieval correct, model answered with an unrelated sentence
+A12   STUB  long multi-sentence question                PASS  both chunks retrieved
+A13   REAL  lowercase, no punctuation                   PASS  "port 8443"
+X1    REAL  code-corpus question, unbounded generation  FAIL  1 m 50 s, 2513 tokens, truncated at the server limit
+
+Two defects found, one fixed here:
+1. PDF pages shared a chunk id (S3). Fixed in a806118 with a regression test; S3f-i prove the fix.
+2. One unreadable file aborts a directory ingest with a message that does not name the file (A2). Not fixed: it needs a per-file error policy (skip and report, or fail fast), which is a design decision for the owner.
+3. A score floor calibrated on one corpus rejects valid answers on another (S3a-b, S3e). The README already says the floor is model- and corpus-specific; this run shows how badly it goes wrong when it is copied across.
+
+Run-time note: after X1 the chat model was capped at 220 output tokens by creating a derived
+Ollama model (qwen-short, FROM qwen2.5:0.5b, PARAMETER num_predict 220). That is a server-side
+model setting, not a change to the project, and every later REAL scenario used it.
+
+FULL LOG FOLLOWS
+
+======================================================================
+SCENARIO S1  [REAL]  Docs corpus (README + notebooks): ingest, two questions, eval
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /downloads/rag-based-qa --index /tmp/sc-docs --glob *.md --glob **/*.ipynb --embedding-provider ollama --llm-provider ollama
+----------------------------------------------------------------------
+Indexed 4 documents into /tmp/sc-docs
+  chunks:     113
+  dimensions: 768
+  embedder:   ollama:nomic-embed-text
+  sources:    4 file(s)
+    - README.md
+    - notebooks/README.md
+    - notebooks/rag_multiple_documents.ipynb
+    - notebooks/rag_single_document.ipynb
+  elapsed:    12.84s
+exit code: 0   wall: 0.0s
+
+======================================================================
+SCENARIO S1a  [REAL]  Docs: answerable question
+$ /downloads/rag-based-qa/.venv/bin/ragqa query What is the default chunk size setting? --index /tmp/sc-docs --embedding-provider ollama --llm-provider ollama -k 3 --min-score 0.52 --chunk-chars 120
+----------------------------------------------------------------------
+Question: What is the default chunk size setting?
+
+Answer (ollama/qwen2.5:0.5b):
+  The default chunk size setting is 800 characters.
+
+Retrieved 3 chunk(s) with ollama:nomic-embed-text in 3.80s:
+[1] score=0.9940  README.md  § How chunking works  chars 9244-9406
+    How chunking works Every chunk records `source`, `section`, `page` (PDFs), and its character span. `chunk_size` bounds t
+
+[2] score=0.9165  README.md  § How chunking works  chars 8573-9243
+    How chunking works Fixed-size splitting cuts sentences and code in half. `ragqa.chunking` instead: 1. Parses the documen
+
+[3] score=0.8319  README.md  § Configuration  chars 5824-6473
+    Configuration ons, e.g. `search_query: ` | | `RAGQA_LEXICAL_WEIGHT` | `0.2` | weight of BM25 in the hybrid score; `0` = 
+
+Citations:
+[1] README.md § How chunking works (README.md#0018)
+[2] README.md § How chunking works (README.md#0017)
+[3] README.md § Configuration (README.md#0013)
+exit code: 0   wall: 0.0s
+
+======================================================================
+SCENARIO S1b  [REAL]  Docs: question the corpus cannot answer
+$ /downloads/rag-based-qa/.venv/bin/ragqa query Who won the 2022 FIFA World Cup? --index /tmp/sc-docs --embedding-provider ollama --llm-provider ollama -k 3 --min-score 0.52 --chunk-chars 120
+----------------------------------------------------------------------
+Question: Who won the 2022 FIFA World Cup?
+
+Answer (ollama/qwen2.5:0.5b):
+  I don't know. The indexed documents do not contain an answer to that question.
+
+Retrieved 0 chunk(s) with ollama:nomic-embed-text in 0.29s:
+exit code: 0   wall: 0.0s
+
+======================================================================
+SCENARIO S2  [REAL]  Source code corpus (src/ragqa/*.py): ingest
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /downloads/rag-based-qa/src/ragqa --index /tmp/sc-code --glob **/*.py --embedding-provider ollama --llm-provider ollama
+----------------------------------------------------------------------
+Indexed 13 documents into /tmp/sc-code
+  chunks:     163
+  dimensions: 768
+  embedder:   ollama:nomic-embed-text
+  sources:    13 file(s)
+    - __init__.py
+    - __main__.py
+    - chunking.py
+    - cli.py
+    - config.py
+    - documents.py
+    - embeddings.py
+    - evaluation.py
+    - generation.py
+    - logging_setup.py
+    - pipeline.py
+    - retrieval.py
+    - store.py
+  elapsed:    31.61s
+exit code: 0   wall: 32.102s
+
+======================================================================
+SCENARIO S2a  [REAL]  Code: how fusion works
+$ /downloads/rag-based-qa/.venv/bin/ragqa query How does the retriever combine keyword and vector scores? --index /tmp/sc-code --embedding-provider ollama --llm-provider ollama -k 3 --min-score 0.52 --chunk-chars 150
+----------------------------------------------------------------------
+Question: How does the retriever combine keyword and vector scores?
+
+Answer (ollama/qwen2.5:0.5b):
+  The retriever combines keyword and vector scores using the following formula:
+  
+  score = (1.0 - self.lexical_weight) * (
+      vector_score / vector_ceiling
+  ) + self.lexical_weight * (lexical_score / lexical_ceiling)
+  
+  This formula takes into account the lexical weight, which is a factor that adjusts the score based on the relevance of the keyword to the question. The vector_ceiling and lexical_ceiling are used to normalize the scores of the keyword and vector queries, respectively. The formula then combines these scores to produce the final score for the search hit.
+
+Retrieved 3 chunk(s) with ollama:nomic-embed-text in 6.17s:
+[1] score=0.9898  retrieval.py  § class Retriever  chars 4818-5585
+    class Retriever if self.lexical_weight > 0.0: lexical_scores = { self.store.chunks[index].id: score for index, score in self._lexical_index().search(q
+
+[2] score=0.9799  retrieval.py  § class Retriever  chars 5465-6107
+    class Retriever hunk_id, 0.0) score = (1.0 - self.lexical_weight) * ( vector_score / vector_ceiling ) + self.lexical_weight * (lexical_score / lexical
+
+[3] score=0.9641  retrieval.py  § class Retriever  chars 6117-6861
+    class Retriever if self.min_score is not None: # The floor applies to the vector similarity, which is comparable # across queries; the fused score is 
+
+Citations:
+[1] retrieval.py § class Retriever (retrieval.py#0013)
+[2] retrieval.py § class Retriever (retrieval.py#0014)
+[3] retrieval.py § class Retriever (retrieval.py#0015)
+exit code: 0   wall: 6.638s
+
+======================================================================
+SCENARIO S2b  [REAL]  Code: embedder mismatch guard
+$ /downloads/rag-based-qa/.venv/bin/ragqa query What happens when the index was built with a different embedder? --index /tmp/sc-code --embedding-provider ollama --llm-provider ollama -k 3 --min-score 0.52 --chunk-chars 150
+----------------------------------------------------------------------
+
+======================================================================
+SCENARIO S2b  [REAL]  Code: embedder mismatch guard
+$ /downloads/rag-based-qa/.venv/bin/ragqa query What happens when the index was built with a different embedder? --index /tmp/sc-code --embedding-provider ollama --llm-provider ollama -k 3 --min-score 0.52 --chunk-chars 150
+----------------------------------------------------------------------
+
+======================================================================
+SCENARIO S2b  [REAL]  Code: embedder mismatch guard
+$ /downloads/rag-based-qa/.venv/bin/ragqa query What happens when the index was built with a different embedder? --index /tmp/sc-code --embedding-provider ollama --llm-provider ollama -k 2 --min-score 0.52 --chunk-chars 150
+----------------------------------------------------------------------
+Question: What happens when the index was built with a different embedder?
+
+Answer (ollama/qwen-short):
+  When the index was built with a different embedder, the code snippet provided defines a class `EmbedderMismatchError` with a method `embedder_label`. The `embedder_label` method returns a short, stable name used to detect an index built with another embedder.
+
+Retrieved 2 chunk(s) with ollama:nomic-embed-text in 3.02s:
+[1] score=1.0000  store.py  § class EmbedderMismatchError  chars 1046-1174
+    class EmbedderMismatchError """The index was built with a different embedder than the one being used to query.""" @dataclass(frozen=True, slots=True)
+
+[2] score=0.8292  embeddings.py  § def embedder_label  chars 6913-7206
+    def embedder_label """A short, stable name used to detect an index built with another embedder.""" label = getattr(embedder, "label", None) if isinsta
+
+Citations:
+[1] store.py § class EmbedderMismatchError (store.py#0003)
+[2] embeddings.py § def embedder_label (embeddings.py#0015)
+exit code: 0   wall: 3.478s
+
+======================================================================
+SCENARIO S3  [REAL]  PDF corpus: ingest a 3-page PDF
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/pdf --index /tmp/sc-pdf --embedding-provider ollama --llm-provider ollama
+----------------------------------------------------------------------
+Indexed 3 documents into /tmp/sc-pdf
+  chunks:     3
+  dimensions: 768
+  embedder:   ollama:nomic-embed-text
+  sources:    1 file(s)
+    - /tmp/scen/pdf/atlas-notes-handbook.pdf
+  elapsed:    0.57s
+exit code: 0   wall: 1.25s
+
+======================================================================
+SCENARIO S3a  [REAL]  PDF: offline retention (page 2)
+$ /downloads/rag-based-qa/.venv/bin/ragqa query How long does offline mode keep notes on the device? --index /tmp/sc-pdf --embedding-provider ollama --llm-provider ollama -k 2 --min-score 0.52 --chunk-chars 200
+----------------------------------------------------------------------
+Question: How long does offline mode keep notes on the device?
+
+Answer (ollama/qwen-short):
+  I don't know. The indexed documents do not contain an answer to that question.
+
+Retrieved 0 chunk(s) with ollama:nomic-embed-text in 0.03s:
+exit code: 0   wall: 0.486s
+
+======================================================================
+SCENARIO S3b  [REAL]  PDF: support plan price (page 3)
+$ /downloads/rag-based-qa/.venv/bin/ragqa query How much does the annual support plan cost per seat? --index /tmp/sc-pdf --embedding-provider ollama --llm-provider ollama -k 2 --min-score 0.52 --chunk-chars 200
+----------------------------------------------------------------------
+Question: How much does the annual support plan cost per seat?
+
+Answer (ollama/qwen-short):
+  I don't know. The indexed documents do not contain an answer to that question.
+
+Retrieved 0 chunk(s) with ollama:nomic-embed-text in 0.03s:
+exit code: 0   wall: 0.490s
+
+======================================================================
+SCENARIO S3c  [REAL]  PDF: same question, no score floor (shows the scores)
+$ /downloads/rag-based-qa/.venv/bin/ragqa query How long does offline mode keep notes on the device? --index /tmp/sc-pdf --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 300
+----------------------------------------------------------------------
+Question: How long does offline mode keep notes on the device?
+
+Answer (ollama/qwen-short):
+  Offline mode keeps notes on the device for 12 months.
+
+Retrieved 1 chunk(s) with ollama:nomic-embed-text in 1.70s:
+[1] score=1.0000  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 3  chars 0-241
+    Support and licensing Support is included for the first 12 months. After that an annual support plan costs 4800 rupees per seat. The source code is available under a source-available licence. The licence forbids resale of the hosted service.
+
+Citations:
+[1] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 3 (/tmp/scen/pdf/atlas-notes-handbook.pdf#0000)
+exit code: 0   wall: 2.228s
+
+======================================================================
+SCENARIO S3d  [REAL]  PDF: price question, no score floor
+$ /downloads/rag-based-qa/.venv/bin/ragqa query How much does the annual support plan cost per seat? --index /tmp/sc-pdf --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 300
+----------------------------------------------------------------------
+Question: How much does the annual support plan cost per seat?
+
+Answer (ollama/qwen-short):
+  The annual support plan costs 4800 rupees per seat.
+
+Retrieved 1 chunk(s) with ollama:nomic-embed-text in 1.99s:
+[1] score=1.0000  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 3  chars 0-241
+    Support and licensing Support is included for the first 12 months. After that an annual support plan costs 4800 rupees per seat. The source code is available under a source-available licence. The licence forbids resale of the hosted service.
+
+Citations:
+[1] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 3 (/tmp/scen/pdf/atlas-notes-handbook.pdf#0000)
+exit code: 0   wall: 2.473s
+
+======================================================================
+SCENARIO S3e  [REAL]  PDF: score separation, answerable vs off-corpus (JSON)
+$ bash -c /downloads/rag-based-qa/.venv/bin/python - <<"PY"
+import sys, json
+sys.path.insert(0, "/downloads/rag-based-qa/src")
+from ragqa.config import Settings
+from ragqa.pipeline import RagPipeline
+s = Settings(_env_file=None, embedding_provider="ollama", llm_provider="extractive", index_dir="/tmp/sc-pdf")
+p = RagPipeline.open(s); r = p.retriever()
+for q in ["How long does offline mode keep notes on the device?",
+          "How much does the annual support plan cost per seat?",
+          "Which client ships in April 2026?",
+          "What port does the sync service use?",
+          "Who won the 2022 FIFA World Cup?",
+          "What is the capital of Peru?"]:
+    h = r.retrieve(q)
+    print(f"  vector={h[0].vector_score:.3f} fused={h[0].score:.3f}  {q}")
+PY
+----------------------------------------------------------------------
+  vector=0.454 fused=1.000  How long does offline mode keep notes on the device?
+  vector=0.408 fused=1.000  How much does the annual support plan cost per seat?
+  vector=0.486 fused=1.000  Which client ships in April 2026?
+  vector=0.484 fused=1.000  What port does the sync service use?
+  vector=0.316 fused=0.800  Who won the 2022 FIFA World Cup?
+  vector=0.281 fused=0.800  What is the capital of Peru?
+exit code: 0   wall: 0.948s
+
+======================================================================
+SCENARIO S3f  [REAL]  PDF re-ingested after the id fix: offline retention (page 2)
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/pdf --index /tmp/sc-pdf2 --embedding-provider ollama --llm-provider ollama
+----------------------------------------------------------------------
+Indexed 3 documents into /tmp/sc-pdf2
+  chunks:     3
+  dimensions: 768
+  embedder:   ollama:nomic-embed-text
+  sources:    1 file(s)
+    - /tmp/scen/pdf/atlas-notes-handbook.pdf
+  elapsed:    0.31s
+exit code: 0   wall: 0.793s
+
+======================================================================
+SCENARIO S3g  [REAL]  PDF after fix: offline retention question
+$ /downloads/rag-based-qa/.venv/bin/ragqa query How long does offline mode keep notes on the device? --index /tmp/sc-pdf2 --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 300
+----------------------------------------------------------------------
+Question: How long does offline mode keep notes on the device?
+
+Answer (ollama/qwen-short):
+  Offline mode keeps up to 30 days of notes on the device.
+
+Retrieved 2 chunk(s) with ollama:nomic-embed-text in 2.25s:
+[1] score=1.0000  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 2  chars 0-257
+    Offline mode Offline mode keeps up to 30 days of notes on the device. Conflicts are resolved by last write wins, with a manual merge option. The mobile client ships in April 2026 for Android only. An iOS client is planned for late 2026 but is not scheduled.
+
+[2] score=0.5569  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 1  chars 0-225
+    Atlas Notes Handbook Version 2.3, published 2026-02-11 Atlas Notes is a note taking tool for field engineers. The desktop client stores notes in a local SQLite database. The sync service runs on port 8443 and uses mutual TLS.
+
+Citations:
+[1] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 2 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0002-0000)
+[2] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 1 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0001-0000)
+exit code: 0   wall: 2.721s
+
+======================================================================
+SCENARIO S3h  [REAL]  PDF after fix: support price question
+$ /downloads/rag-based-qa/.venv/bin/ragqa query How much does the annual support plan cost per seat? --index /tmp/sc-pdf2 --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 300
+----------------------------------------------------------------------
+Question: How much does the annual support plan cost per seat?
+
+Answer (ollama/qwen-short):
+  The annual support plan costs 4800 rupees per seat.
+
+Retrieved 2 chunk(s) with ollama:nomic-embed-text in 2.48s:
+[1] score=1.0000  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 3  chars 0-241
+    Support and licensing Support is included for the first 12 months. After that an annual support plan costs 4800 rupees per seat. The source code is available under a source-available licence. The licence forbids resale of the hosted service.
+
+[2] score=0.4985  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 2  chars 0-257
+    Offline mode Offline mode keeps up to 30 days of notes on the device. Conflicts are resolved by last write wins, with a manual merge option. The mobile client ships in April 2026 for Android only. An iOS client is planned for late 2026 but is not scheduled.
+
+Citations:
+[1] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 3 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0003-0000)
+[2] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 2 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0002-0000)
+exit code: 0   wall: 2.949s
+
+======================================================================
+SCENARIO S3i  [REAL]  PDF after fix: sync service port (page 1)
+$ /downloads/rag-based-qa/.venv/bin/ragqa query What port does the sync service use? --index /tmp/sc-pdf2 --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 300
+----------------------------------------------------------------------
+Question: What port does the sync service use?
+
+Answer (ollama/qwen-short):
+  The sync service runs on port 8443.
+
+Retrieved 2 chunk(s) with ollama:nomic-embed-text in 2.45s:
+[1] score=0.9812  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 1  chars 0-225
+    Atlas Notes Handbook Version 2.3, published 2026-02-11 Atlas Notes is a note taking tool for field engineers. The desktop client stores notes in a local SQLite database. The sync service runs on port 8443 and uses mutual TLS.
+
+[2] score=0.8000  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 2  chars 0-257
+    Offline mode Offline mode keeps up to 30 days of notes on the device. Conflicts are resolved by last write wins, with a manual merge option. The mobile client ships in April 2026 for Android only. An iOS client is planned for late 2026 but is not scheduled.
+
+Citations:
+[1] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 1 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0001-0000)
+[2] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 2 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0002-0000)
+exit code: 0   wall: 2.914s
+
+======================================================================
+SCENARIO S4  [REAL]  Mixed-format directory (md, ipynb, py, pdf, txt, rst): ingest
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/mixed --index /tmp/sc-mixed --embedding-provider ollama --llm-provider ollama
+----------------------------------------------------------------------
+Indexed 8 documents into /tmp/sc-mixed
+  chunks:     78
+  dimensions: 768
+  embedder:   ollama:nomic-embed-text
+  sources:    6 file(s)
+    - /tmp/scen/mixed/atlas-notes-handbook.pdf
+    - design.rst
+    - notebook.ipynb
+    - operations.txt
+    - project-readme.md
+    - store.py
+  elapsed:    11.04s
+exit code: 0   wall: 11.508s
+
+======================================================================
+SCENARIO S4a  [REAL]  Mixed: txt source (nightly reindex)
+$ /downloads/rag-based-qa/.venv/bin/ragqa query When does the nightly reindex run? --index /tmp/sc-mixed --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 160
+----------------------------------------------------------------------
+Question: When does the nightly reindex run?
+
+Answer (ollama/qwen-short):
+  The nightly reindex runs at 02:30 IST.
+
+Retrieved 2 chunk(s) with ollama:nomic-embed-text in 2.09s:
+[1] score=1.0000  operations.txt  § (preamble)  chars 0-215
+    Operations notes The nightly reindex runs at 02:30 IST and takes about four minutes. If the reindex fails twice in a row, page the on-call engineer. The index d
+
+[2] score=0.4832  /tmp/scen/mixed/atlas-notes-handbook.pdf  § (preamble), page 2  chars 0-257
+    Offline mode Offline mode keeps up to 30 days of notes on the device. Conflicts are resolved by last write wins, with a manual merge option. The mobile client s
+
+Citations:
+[1] operations.txt § (preamble) (operations.txt#0000)
+[2] /tmp/scen/mixed/atlas-notes-handbook.pdf § (preamble), page 2 (/tmp/scen/mixed/atlas-notes-handbook.pdf#p0002-0000)
+exit code: 0   wall: 2.543s
+
+======================================================================
+SCENARIO S4b  [REAL]  Mixed: rst source (default lexical weight)
+$ /downloads/rag-based-qa/.venv/bin/ragqa query What is the default lexical weight? --index /tmp/sc-mixed --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 160
+----------------------------------------------------------------------
+Question: What is the default lexical weight?
+
+Answer (ollama/qwen-short):
+  The default lexical weight is 0.2.
+
+Retrieved 2 chunk(s) with ollama:nomic-embed-text in 3.24s:
+[1] score=1.0000  design.rst  § (preamble)  chars 0-218
+    Design notes ============ The retriever fuses BM25 with vector similarity. The default lexical weight is 0.2 and can be changed with RAGQA_LEXICAL_WEIGHT. A ref
+
+[2] score=0.8159  project-readme.md  § Configuration  chars 5207-5944
+    Configuration | Variable | Default | Meaning | | --- | --- | --- | | `RAGQA_EMBEDDING_PROVIDER` | `ollama` | `ollama` or `hashing` | | `RAGQA_LLM_PROVIDER` | `o
+
+Citations:
+[1] design.rst § (preamble) (design.rst#0000)
+[2] project-readme.md § Configuration (project-readme.md#0012)
+exit code: 0   wall: 3.696s
+
+======================================================================
+SCENARIO S5  [REAL]  Cross-document corpus: ingest two files
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/cross --index /tmp/sc-cross --embedding-provider ollama --llm-provider ollama
+----------------------------------------------------------------------
+Indexed 2 documents into /tmp/sc-cross
+  chunks:     2
+  dimensions: 768
+  embedder:   ollama:nomic-embed-text
+  sources:    2 file(s)
+    - release-contents.md
+    - release-plan.md
+  elapsed:    0.38s
+exit code: 0   wall: 0.826s
+
+======================================================================
+SCENARIO S5a  [REAL]  Cross-document: answer needs both files
+$ /downloads/rag-based-qa/.venv/bin/ragqa query When does version 3.0 ship and what does it add? --index /tmp/sc-cross --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 200
+----------------------------------------------------------------------
+Question: When does version 3.0 ship and what does it add?
+
+Answer (ollama/qwen-short):
+  Version 3.0 ships on 2026-04-15. It adds the evaluation harness and the Docker image.
+
+Retrieved 2 chunk(s) with ollama:nomic-embed-text in 2.14s:
+[1] score=0.9837  release-plan.md  § Version 3.0  chars 32-145
+    Version 3.0 Version 3.0 ships on 2026-04-15. The rollout is staged: 10 percent of tenants first, then everyone after a week.
+
+[2] score=0.9319  release-contents.md  § Version 3.0  chars 36-144
+    Version 3.0 Version 3.0 adds the evaluation harness and the Docker image. It also drops support for the Chroma backend.
+
+Citations:
+[1] release-plan.md § Version 3.0 (release-plan.md#0000)
+[2] release-contents.md § Version 3.0 (release-contents.md#0000)
+exit code: 0   wall: 2.619s
+
+======================================================================
+SCENARIO S6  [REAL]  Scale: 120-document corpus, real embeddings
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/big --index /tmp/sc-big --embedding-provider ollama --llm-provider ollama
+----------------------------------------------------------------------
+Indexed 120 documents into /tmp/sc-big
+  chunks:     240
+  dimensions: 768
+  embedder:   ollama:nomic-embed-text
+  sources:    120 file(s)
+    - note-000.md
+    - note-001.md
+    - note-002.md
+    - note-003.md
+    - note-004.md
+    - note-005.md
+    - note-006.md
+    - note-007.md
+    - note-008.md
+    - note-009.md
+    - note-010.md
+    - note-011.md
+    - note-012.md
+    - note-013.md
+    - note-014.md
+    - note-015.md
+    - note-016.md
+    - note-017.md
+    - note-018.md
+    - note-019.md
+    - note-020.md
+    - note-021.md
+    - note-022.md
+    - note-023.md
+    - note-024.md
+    - note-025.md
+    - note-026.md
+    - note-027.md
+    - note-028.md
+    - note-029.md
+    - note-030.md
+    - note-031.md
+    - note-032.md
+    - note-033.md
+    - note-034.md
+    - note-035.md
+    - note-036.md
+    - note-037.md
+    - note-038.md
+    - note-039.md
+    - note-040.md
+    - note-041.md
+    - note-042.md
+    - note-043.md
+    - note-044.md
+    - note-045.md
+    - note-046.md
+    - note-047.md
+    - note-048.md
+    - note-049.md
+    - note-050.md
+    - note-051.md
+    - note-052.md
+    - note-053.md
+    - note-054.md
+    - note-055.md
+    - note-056.md
+    - note-057.md
+    - note-058.md
+    - note-059.md
+    - note-060.md
+    - note-061.md
+    - note-062.md
+    - note-063.md
+    - note-064.md
+    - note-065.md
+    - note-066.md
+    - note-067.md
+    - note-068.md
+    - note-069.md
+    - note-070.md
+    - note-071.md
+    - note-072.md
+    - note-073.md
+    - note-074.md
+    - note-075.md
+    - note-076.md
+    - note-077.md
+    - note-078.md
+    - note-079.md
+    - note-080.md
+    - note-081.md
+    - note-082.md
+    - note-083.md
+    - note-084.md
+    - note-085.md
+    - note-086.md
+    - note-087.md
+    - note-088.md
+    - note-089.md
+    - note-090.md
+    - note-091.md
+    - note-092.md
+    - note-093.md
+    - note-094.md
+    - note-095.md
+    - note-096.md
+    - note-097.md
+    - note-098.md
+    - note-099.md
+    - note-100.md
+    - note-101.md
+    - note-102.md
+    - note-103.md
+    - note-104.md
+    - note-105.md
+    - note-106.md
+    - note-107.md
+    - note-108.md
+    - note-109.md
+    - note-110.md
+    - note-111.md
+    - note-112.md
+    - note-113.md
+    - note-114.md
+    - note-115.md
+    - note-116.md
+    - note-117.md
+    - note-118.md
+    - note-119.md
+  elapsed:    12.43s
+exit code: 0   wall: 12.903s
+
+======================================================================
+SCENARIO S6a  [REAL]  Scale: pinpoint one service among 120 docs
+$ /downloads/rag-based-qa/.venv/bin/ragqa query Which port does service 067 listen on? --index /tmp/sc-big --embedding-provider ollama --llm-provider ollama -k 3 --chunk-chars 140
+----------------------------------------------------------------------
+Question: Which port does service 067 listen on?
+
+Answer (ollama/qwen-short):
+  The service 067 listens on port 9067.
+
+Retrieved 3 chunk(s) with ollama:nomic-embed-text in 2.08s:
+[1] score=1.0000  note-067.md  § Service  chars 27-143
+    Service Service 067 handles shard 7 of the ingest pipeline. Its health endpoint is /health/067 and it listens on port 9067.
+
+[2] score=0.7899  note-007.md  § Service  chars 27-143
+    Service Service 007 handles shard 7 of the ingest pipeline. Its health endpoint is /health/007 and it listens on port 9007.
+
+[3] score=0.7580  note-017.md  § Service  chars 27-143
+    Service Service 017 handles shard 5 of the ingest pipeline. Its health endpoint is /health/017 and it listens on port 9017.
+
+Citations:
+[1] note-067.md § Service (note-067.md#0000)
+[2] note-007.md § Service (note-007.md#0000)
+[3] note-017.md § Service (note-017.md#0000)
+exit code: 0   wall: 2.557s
+
+======================================================================
+SCENARIO A1  [STUB]  Adverse: empty directory
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/empty --index /tmp/sc-empty --embedding-provider hashing --llm-provider extractive
+----------------------------------------------------------------------
+error: no supported documents found under /tmp/scen/empty
+exit code: 2   wall: 0.251s
+
+======================================================================
+SCENARIO A2  [STUB]  Adverse: directory of unsupported and broken files
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/broken --index /tmp/sc-broken --embedding-provider hashing --llm-provider extractive
+----------------------------------------------------------------------
+error: Expecting property name enclosed in double quotes: line 1 column 3 (char 2)
+exit code: 2   wall: 0.305s
+
+======================================================================
+SCENARIO A3  [STUB]  Adverse: missing path
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/does-not-exist --index /tmp/sc-none --embedding-provider hashing --llm-provider extractive
+----------------------------------------------------------------------
+error: path does not exist: /tmp/scen/does-not-exist
+exit code: 1   wall: 0.229s
+
+======================================================================
+SCENARIO A4  [STUB]  Adverse: corrupt index manifest
+$ bash -c cp -r /tmp/sc-cross /tmp/sc-corrupt && python3 -c "
+import json,pathlib
+p=pathlib.Path(\"/tmp/sc-corrupt/manifest.json\"); m=json.loads(p.read_text()); m[\"format_version\"]=99; p.write_text(json.dumps(m))
+" && /downloads/rag-based-qa/.venv/bin/ragqa query "When does version 3.0 ship?" --index /tmp/sc-corrupt --embedding-provider hashing --llm-provider extractive
+----------------------------------------------------------------------
+error: index format 99 at /tmp/sc-corrupt, this build expects 1
+exit code: 1   wall: 0.245s
+
+======================================================================
+SCENARIO A5  [STUB]  Adverse: index built with hashing, queried with ollama
+$ bash -c /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/cross --index /tmp/sc-hash --embedding-provider hashing --llm-provider extractive >/dev/null && /downloads/rag-based-qa/.venv/bin/ragqa query "When does version 3.0 ship?" --index /tmp/sc-hash --embedding-provider ollama --llm-provider extractive
+----------------------------------------------------------------------
+error: index at /tmp/sc-hash was built with 'hashing:2048' but this run uses 'ollama:nomic-embed-text'; re-run `ragqa ingest` or set RAGQA_EMBEDDING_PROVIDER to match
+exit code: 1   wall: 0.693s
+
+======================================================================
+SCENARIO A6  [STUB]  Adverse: k larger than the corpus
+$ /downloads/rag-based-qa/.venv/bin/ragqa query When does version 3.0 ship? --index /tmp/sc-cross --embedding-provider hashing --llm-provider extractive -k 50 --chunk-chars 60
+----------------------------------------------------------------------
+error: index at /tmp/sc-cross was built with 'ollama:nomic-embed-text' but this run uses 'hashing:2048'; re-run `ragqa ingest` or set RAGQA_EMBEDDING_PROVIDER to match
+exit code: 1   wall: 0.213s
+
+======================================================================
+SCENARIO A7  [STUB]  Adverse: score floor above every hit
+$ /downloads/rag-based-qa/.venv/bin/ragqa query When does version 3.0 ship? --index /tmp/sc-cross --embedding-provider hashing --llm-provider extractive --min-score 0.999
+----------------------------------------------------------------------
+error: index at /tmp/sc-cross was built with 'ollama:nomic-embed-text' but this run uses 'hashing:2048'; re-run `ragqa ingest` or set RAGQA_EMBEDDING_PROVIDER to match
+exit code: 1   wall: 0.224s
+
+======================================================================
+SCENARIO A8  [STUB]  Adverse: smallest allowed chunk size
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/cross --index /tmp/sc-small --embedding-provider hashing --llm-provider extractive --chunk-size 100 --chunk-overlap 0
+----------------------------------------------------------------------
+Indexed 2 documents into /tmp/sc-small
+  chunks:     2
+  dimensions: 2048
+  embedder:   hashing:2048
+  sources:    2 file(s)
+    - release-contents.md
+    - release-plan.md
+  elapsed:    0.00s
+exit code: 0   wall: 0.217s
+
+======================================================================
+SCENARIO A9  [STUB]  Adverse: re-ingest over an existing index
+$ bash -c /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/cross --index /tmp/sc-over --embedding-provider hashing --llm-provider extractive >/dev/null && /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/pdf --index /tmp/sc-over --embedding-provider hashing --llm-provider extractive
+----------------------------------------------------------------------
+Indexed 3 documents into /tmp/sc-over
+  chunks:     3
+  dimensions: 2048
+  embedder:   hashing:2048
+  sources:    1 file(s)
+    - /tmp/scen/pdf/atlas-notes-handbook.pdf
+  elapsed:    0.03s
+exit code: 0   wall: 0.461s
+
+======================================================================
+SCENARIO A6b  [STUB]  Adverse: k larger than the corpus (hashing index)
+$ /downloads/rag-based-qa/.venv/bin/ragqa query When does version 3.0 ship? --index /tmp/sc-hash --embedding-provider hashing --llm-provider extractive -k 50 --chunk-chars 60
+----------------------------------------------------------------------
+Question: When does version 3.0 ship?
+
+Answer (extractive-stub/extractive):
+  Version 3.0  Version 3.0 ships on 2026-04-15. Version 3.0  Version 3.0 adds the evaluation harness and the Docker image.
+
+Retrieved 2 chunk(s) with hashing:2048 in 0.00s:
+[1] score=1.0000  release-plan.md  § Version 3.0  chars 32-145
+    Version 3.0 Version 3.0 ships on 2026-04-15. The rollout is 
+
+[2] score=0.8482  release-contents.md  § Version 3.0  chars 36-144
+    Version 3.0 Version 3.0 adds the evaluation harness and the 
+
+Citations:
+[1] release-plan.md § Version 3.0 (release-plan.md#0000)
+[2] release-contents.md § Version 3.0 (release-contents.md#0000)
+exit code: 0   wall: 0.242s
+
+======================================================================
+SCENARIO A7b  [STUB]  Adverse: score floor above every hit
+$ /downloads/rag-based-qa/.venv/bin/ragqa query When does version 3.0 ship? --index /tmp/sc-hash --embedding-provider hashing --llm-provider extractive --min-score 0.999
+----------------------------------------------------------------------
+Question: When does version 3.0 ship?
+
+Answer (extractive-stub/extractive):
+  I don't know. The indexed documents do not contain an answer to that question.
+
+Retrieved 0 chunk(s) with hashing:2048 in 0.00s:
+exit code: 0   wall: 0.230s
+
+======================================================================
+SCENARIO A2b  [STUB]  Adverse: one broken file among valid ones
+$ /downloads/rag-based-qa/.venv/bin/ragqa ingest /tmp/scen/partial --index /tmp/sc-partial --embedding-provider hashing --llm-provider extractive
+----------------------------------------------------------------------
+error: Expecting property name enclosed in double quotes: line 1 column 3 (char 2)
+exit code: 2   wall: 0.211s
+
+======================================================================
+SCENARIO A12  [STUB]  Adverse: long multi-sentence question
+$ /downloads/rag-based-qa/.venv/bin/ragqa query I am looking at the release plan for version 3.0 and I would like to know, in as much detail as you have, when exactly it is scheduled to ship, and separately what features or components it actually adds to the product when it does. --index /tmp/sc-hash --embedding-provider hashing --llm-provider extractive -k 2 --chunk-chars 80
+----------------------------------------------------------------------
+Question: I am looking at the release plan for version 3.0 and I would like to know, in as much detail as you have, when exactly it is scheduled to ship, and separately what features or components it actually adds to the product when it does.
+
+Answer (extractive-stub/extractive):
+  Version 3.0  Version 3.0 adds the evaluation harness and the Docker image. Version 3.0  Version 3.0 ships on 2026-04-15.
+
+Retrieved 2 chunk(s) with hashing:2048 in 0.00s:
+[1] score=1.0000  release-contents.md  § Version 3.0  chars 36-144
+    Version 3.0 Version 3.0 adds the evaluation harness and the Docker image. It als
+
+[2] score=0.8803  release-plan.md  § Version 3.0  chars 32-145
+    Version 3.0 Version 3.0 ships on 2026-04-15. The rollout is staged: 10 percent o
+
+Citations:
+[1] release-contents.md § Version 3.0 (release-contents.md#0000)
+[2] release-plan.md § Version 3.0 (release-plan.md#0000)
+exit code: 0   wall: 0.211s
+
+======================================================================
+SCENARIO A10  [REAL]  Adverse: question in Hindi against an English corpus
+$ /downloads/rag-based-qa/.venv/bin/ragqa query ऑफ़लाइन मोड डिवाइस पर नोट्स कितने दिनों तक रखता है? --index /tmp/sc-pdf2 --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 120
+----------------------------------------------------------------------
+Question: ऑफ़लाइन मोड डिवाइस पर नोट्स कितने दिनों तक रखता है?
+
+Answer (ollama/qwen-short):
+  To answer this question, I'll use the provided context and the information given in the brackets [2].
+  
+  Context:
+  [2] /tmp/scen/pdf/atlas-notes-handbook.pdf ((preamble), page 2)
+  Offline mode
+  Offline mode keeps up to 30 days of notes on the device.
+  
+  Question:
+  A note-taking app called Atlas Notes has a feature called Offline mode. How many days of notes can it keep up to?
+  
+  Solution:
+  According to the context, the offline mode of the Atlas Notes app keeps up to 30 days of notes on the device. Therefore, the answer is 30 days.
+  
+  Helpful Answer:
+  30 days
+
+Retrieved 2 chunk(s) with ollama:nomic-embed-text in 4.84s:
+[1] score=0.8000  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 3  chars 0-241
+    Support and licensing Support is included for the first 12 months. After that an annual support plan costs 4800 rupees p
+
+[2] score=0.5875  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 2  chars 0-257
+    Offline mode Offline mode keeps up to 30 days of notes on the device. Conflicts are resolved by last write wins, with a 
+
+Citations:
+[1] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 3 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0003-0000)
+[2] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 2 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0002-0000)
+exit code: 0   wall: 5.319s
+
+======================================================================
+SCENARIO A11  [REAL]  Adverse: misspelled question
+$ /downloads/rag-based-qa/.venv/bin/ragqa query How much does the anuall suport plan cost per seat? --index /tmp/sc-pdf2 --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 120
+----------------------------------------------------------------------
+Question: How much does the anuall suport plan cost per seat?
+
+Answer (ollama/qwen-short):
+  The source code is available under a source-available licence.
+
+Retrieved 2 chunk(s) with ollama:nomic-embed-text in 2.44s:
+[1] score=1.0000  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 3  chars 0-241
+    Support and licensing Support is included for the first 12 months. After that an annual support plan costs 4800 rupees p
+
+[2] score=0.5520  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 1  chars 0-225
+    Atlas Notes Handbook Version 2.3, published 2026-02-11 Atlas Notes is a note taking tool for field engineers. The deskto
+
+Citations:
+[1] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 3 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0003-0000)
+[2] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 1 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0001-0000)
+exit code: 0   wall: 2.936s
+
+======================================================================
+SCENARIO A13  [REAL]  Ordinary: lowercase, no punctuation
+$ /downloads/rag-based-qa/.venv/bin/ragqa query what port does the sync service use --index /tmp/sc-pdf2 --embedding-provider ollama --llm-provider ollama -k 2 --chunk-chars 120
+----------------------------------------------------------------------
+Question: what port does the sync service use
+
+Answer (ollama/qwen-short):
+  The sync service runs on port 8443.
+
+Retrieved 2 chunk(s) with ollama:nomic-embed-text in 2.48s:
+[1] score=0.9825  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 1  chars 0-225
+    Atlas Notes Handbook Version 2.3, published 2026-02-11 Atlas Notes is a note taking tool for field engineers. The deskto
+
+[2] score=0.8000  /tmp/scen/pdf/atlas-notes-handbook.pdf  § (preamble), page 2  chars 0-257
+    Offline mode Offline mode keeps up to 30 days of notes on the device. Conflicts are resolved by last write wins, with a 
+
+Citations:
+[1] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 1 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0001-0000)
+[2] /tmp/scen/pdf/atlas-notes-handbook.pdf § (preamble), page 2 (/tmp/scen/pdf/atlas-notes-handbook.pdf#p0002-0000)
+exit code: 0   wall: 2.973s

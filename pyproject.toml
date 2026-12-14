@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ragqa"
+version = "1.0.0"
+description = "Retrieval-augmented question answering over documents: ingest, chunk, index, retrieve, answer, evaluate."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+authors = [{ name = "VARUN P" }]
+keywords = ["rag", "retrieval", "question-answering", "langchain", "faiss"]
+classifiers = [
+  "Programming Language :: Python :: 3.12",
+  "License :: OSI Approved :: MIT License",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+  # Pinned: the previous requirements.txt listed bare names, so a fresh install
+  # could pull any future major version (langchain 1.x removed most of the APIs
+  # the notebooks used).
+  "langchain-core==1.9.4",
+  "langchain-ollama==1.2.0",
+  "faiss-cpu==1.16.1",
+  "numpy==2.5.5",
+  "pypdf==7.3.1",
+  "pydantic-settings==2.16.4",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==9.2.0",
+  "ruff==0.17.7",
+]
+
+[project.scripts]
+ragqa = "ragqa.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ragqa"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+# The notebooks are the original record, kept verbatim (one of them does not
+# even parse: that is documented in notebooks/README.md, not fixed in place).
+extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "ANN", "C4", "PTH"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ANN001", "ANN201", "ANN202"]

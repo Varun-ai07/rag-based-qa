@@ -1,7 +1,8 @@
-langchain
-faiss-cpu
-chromadb
-tiktoken
-jupyter
-langchain_community
-langchain_chroma
+# Runtime dependencies. Source of truth is pyproject.toml [project.dependencies];
+# tests/test_packaging.py fails if these two drift apart.
+langchain-core==1.9.4
+langchain-ollama==1.2.0
+faiss-cpu==1.16.1
+numpy==2.5.5
+pypdf==7.3.1
+pydantic-settings==2.16.4

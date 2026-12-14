@@ -1,0 +1,15 @@
+{"question": "What Python version does the project require?", "relevant_sources": ["README.md"], "must_contain": "Python 3.12"}
+{"question": "Which command builds an index from a directory of documents?", "relevant_sources": ["README.md"], "must_contain": "ragqa ingest ./docs"}
+{"question": "How do I get machine-readable output from a command?", "relevant_sources": ["README.md"], "must_contain": "--json"}
+{"question": "Which file records the index format version and dimensions?", "relevant_sources": ["README.md"], "must_contain": "manifest.json"}
+{"question": "What happens if the query embedder does not match the index?", "relevant_sources": ["README.md"], "must_contain": "quietly wrong"}
+{"question": "What does the extractive generator actually do?", "relevant_sources": ["README.md"], "must_contain": "selects sentences"}
+{"question": "Which retrieval metrics does the evaluation report?", "relevant_sources": ["README.md"], "must_contain": "ndcg@k"}
+{"question": "Why do the tests not need the network?", "relevant_sources": ["README.md"], "must_contain": "blocks sockets"}
+{"question": "Which two notebooks does the repository contain?", "relevant_sources": ["notebooks/README.md"], "must_contain": "rag_multiple_documents"}
+{"question": "What is the default chunk size setting?", "relevant_sources": ["README.md"], "must_contain": "RAGQA_CHUNK_SIZE"}
+{"question": "How do I run the project in Docker?", "relevant_sources": ["README.md"], "must_contain": "docker build -t ragqa"}
+{"question": "Which text splitter did the single-document notebook import?", "relevant_sources": ["notebooks/rag_single_document.ipynb"], "must_contain": "RecursiveCharacterTextSplitter"}
+{"question": "Which chain type did the notebook use to score answers?", "relevant_sources": ["notebooks/rag_single_document.ipynb"], "must_contain": "map_rerank"}
+{"question": "Which vector database package did the multi-document notebook install?", "relevant_sources": ["notebooks/rag_multiple_documents.ipynb"], "must_contain": "langchain_chroma"}
+{"question": "Which loader class did the multi-document notebook use for text files?", "relevant_sources": ["notebooks/rag_multiple_documents.ipynb"], "must_contain": "TextLoader"}
